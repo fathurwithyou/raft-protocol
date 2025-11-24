@@ -3,3 +3,17 @@
 
 # Ignore Gradle build output directory
 build
+
+# Ignore compiled class files
+*.class
+
+# Ignore bin directories
+bin/
+
+# Ignore Maven target directory
+target/
+
+# Ignore IDE directories
+.vscode/
+.idea/
+*.iml
