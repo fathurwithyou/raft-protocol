@@ -132,4 +132,18 @@ public class RaftNode {
         context.getHeartbeatScheduler().shutdown();
         context.getElectionTimer().stop();
     }
+
+    /**
+     * For testing only: forcefully become leader without election.
+     */
+    public void forceLeaderForTest() {
+        context.transitionTo(new allyouneed.raft.state.LeaderState(context));
+    }
+
+    /**
+     * For testing only: another alias to force leader (used to bust caches).
+     */
+    public void becomeLeaderForTest() {
+        forceLeaderForTest();
+    }
 }
