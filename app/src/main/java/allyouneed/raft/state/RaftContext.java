@@ -9,7 +9,9 @@ import allyouneed.raft.timer.HeartbeatScheduler;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -31,6 +33,8 @@ public class RaftContext {
 
     private volatile RaftState currentState;
     private final List<NodeId> peers = new ArrayList<>();
+    private final Map<NodeId, Long> nextIndex = new HashMap<>();
+    private final Map<NodeId, Long> matchIndex = new HashMap<>();
 
     public RaftContext(NodeId selfId,
                        LogStorage logStorage,
@@ -125,6 +129,14 @@ public class RaftContext {
         this.leaderId = leaderId;
     }
 
+    public synchronized long lastLogIndex() {
+        return logStorage.lastIndex();
+    }
+
+    public synchronized long lastLogTerm() {
+        return logStorage.lastTerm();
+    }
+
     public synchronized void setPeers(List<NodeId> peers) {
         this.peers.clear();
         this.peers.addAll(peers);
@@ -132,5 +144,59 @@ public class RaftContext {
 
     public synchronized List<NodeId> getPeers() {
         return Collections.unmodifiableList(new ArrayList<>(peers));
+    }
+
+    public synchronized int quorumSize() {
+        // Majority = floor(N/2) + 1 including self.
+        return (peers.size() + 1) / 2 + 1;
+    }
+
+    public synchronized void initializeLeaderState(long lastLogIndex) {
+        nextIndex.clear();
+        matchIndex.clear();
+        for (NodeId peer : peers) {
+            nextIndex.put(peer, lastLogIndex + 1);
+            matchIndex.put(peer, 0L);
+        }
+        matchIndex.put(selfId, lastLogIndex);
+    }
+
+    public synchronized Map<NodeId, Long> getNextIndexSnapshot() {
+        return new HashMap<>(nextIndex);
+    }
+
+    public synchronized void updateNextIndex(NodeId peer, long newNext) {
+        nextIndex.put(peer, newNext);
+    }
+
+    public synchronized void updateMatchIndex(NodeId peer, long matched) {
+        matchIndex.put(peer, matched);
+    }
+
+    public synchronized long computeCommitIndex() {
+        // Collect match indices including self, find median (majority).
+        List<Long> indices = new ArrayList<>(matchIndex.values());
+        indices.add(commitIndex); // ensure commitIndex is considered even if maps empty
+        Collections.sort(indices);
+        int majorityIndex = indices.size() - quorumSize();
+        if (majorityIndex < 0) {
+            majorityIndex = 0;
+        }
+        return indices.get(majorityIndex);
+    }
+
+    public synchronized void advanceCommitIndex(long newCommitIndex) {
+        if (newCommitIndex > commitIndex) {
+            commitIndex = newCommitIndex;
+        }
+        applyCommitted();
+    }
+
+    private synchronized void applyCommitted() {
+        while (lastApplied < commitIndex) {
+            long next = lastApplied + 1;
+            logStorage.get(next).ifPresent(entry -> stateMachine.apply(entry));
+            lastApplied = next;
+        }
     }
 }

@@ -5,6 +5,10 @@ import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
 
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
 /**
  * Leader role behavior stub. Will push heartbeats and replicate logs.
  */
@@ -17,6 +21,8 @@ public class LeaderState implements RaftState {
 
     @Override
     public void onEnter() {
+        context.setLeaderId(context.getSelfId());
+        context.initializeLeaderState(context.lastLogIndex());
         context.getHeartbeatScheduler().start(this::sendHeartbeats);
     }
 
@@ -53,6 +59,46 @@ public class LeaderState implements RaftState {
     }
 
     private void sendHeartbeats() {
-        // TODO: send AppendEntries (heartbeat) to peers.
+        long term = context.getCurrentTerm();
+        Map<allyouneed.common.NodeId, Long> nextSnapshot = context.getNextIndexSnapshot();
+        for (var peerEntry : nextSnapshot.entrySet()) {
+            var peer = peerEntry.getKey();
+            long nextIndex = peerEntry.getValue();
+            long prevIndex = Math.max(0, nextIndex - 1);
+            long prevTerm = 0;
+            if (prevIndex > 0) {
+                Optional<allyouneed.raft.log.LogEntry> prev = context.getLogStorage().get(prevIndex);
+                prevTerm = prev.map(allyouneed.raft.log.LogEntry::getTerm).orElse(0L);
+            }
+            List<allyouneed.raft.log.LogEntry> entries = context.getLogStorage().sliceFrom(nextIndex);
+            AppendEntriesRequest req = new AppendEntriesRequest(term, context.getSelfId(), prevIndex, prevTerm, entries, context.getCommitIndex());
+            AppendEntriesResponse resp;
+            try {
+                resp = context.getTransport().sendAppendEntries(peer, req);
+            } catch (Exception e) {
+                continue;
+            }
+
+            if (resp.getTerm() > context.getCurrentTerm()) {
+                context.setCurrentTerm(resp.getTerm());
+                context.transitionTo(new FollowerState(context));
+                return;
+            }
+
+            if (resp.isSuccess()) {
+                long matchIdx = prevIndex + entries.size();
+                context.updateMatchIndex(peer, matchIdx);
+                context.updateNextIndex(peer, matchIdx + 1);
+                long candidateCommit = context.computeCommitIndex();
+                if (candidateCommit > context.getCommitIndex()) {
+                    Optional<allyouneed.raft.log.LogEntry> entry = context.getLogStorage().get(candidateCommit);
+                    if (entry.isPresent() && entry.get().getTerm() == term) {
+                        context.advanceCommitIndex(candidateCommit);
+                    }
+                }
+            } else {
+                context.updateNextIndex(peer, Math.max(1, nextIndex - 1));
+            }
+        }
     }
 }

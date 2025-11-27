@@ -5,6 +5,8 @@ import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
 
+import java.util.Optional;
+
 /**
  * Follower role behavior stub. Detailed Raft logic will be added incrementally.
  */
@@ -28,21 +30,81 @@ public class FollowerState implements RaftState {
 
     @Override
     public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
+        if (request.getTerm() < context.getCurrentTerm()) {
+            return new AppendEntriesResponse(context.getCurrentTerm(), false, context.getLogStorage().lastIndex());
+        }
+
+        if (request.getTerm() > context.getCurrentTerm()) {
+            context.setCurrentTerm(request.getTerm());
+        }
+
         context.setLeaderId(request.getLeaderId());
         context.getElectionTimer().reset();
-        // TODO: implement log consistency checks and appends
-        long matchIndex = context.getLogStorage().lastIndex();
-        return new AppendEntriesResponse(context.getCurrentTerm(), true, matchIndex);
+
+        long lastIndex = context.getLogStorage().lastIndex();
+        if (request.getPrevLogIndex() > lastIndex) {
+            return new AppendEntriesResponse(context.getCurrentTerm(), false, lastIndex);
+        }
+
+        if (request.getPrevLogIndex() > 0) {
+            Optional<allyouneed.raft.log.LogEntry> prevEntry = context.getLogStorage().get(request.getPrevLogIndex());
+            if (prevEntry.isPresent() && prevEntry.get().getTerm() != request.getPrevLogTerm()) {
+                context.getLogStorage().truncateFrom(request.getPrevLogIndex());
+                return new AppendEntriesResponse(context.getCurrentTerm(), false, context.getLogStorage().lastIndex());
+            }
+        }
+
+        long index = request.getPrevLogIndex();
+        for (allyouneed.raft.log.LogEntry entry : request.getEntries()) {
+            index += 1;
+            Optional<allyouneed.raft.log.LogEntry> existing = context.getLogStorage().get(index);
+            if (existing.isPresent() && existing.get().getTerm() != entry.getTerm()) {
+                context.getLogStorage().truncateFrom(index);
+            }
+            if (index > context.getLogStorage().lastIndex()) {
+                context.getLogStorage().append(entry);
+            }
+        }
+
+        long newLastIndex = context.getLogStorage().lastIndex();
+        long newCommit = Math.min(request.getLeaderCommit(), newLastIndex);
+        context.advanceCommitIndex(newCommit);
+
+        return new AppendEntriesResponse(context.getCurrentTerm(), true, newLastIndex);
     }
 
     @Override
     public RequestVoteResponse handleRequestVote(RequestVoteRequest request) {
-        // TODO: implement vote rules
-        return new RequestVoteResponse(context.getCurrentTerm(), false, "not implemented");
+        if (request.getTerm() < context.getCurrentTerm()) {
+            return new RequestVoteResponse(context.getCurrentTerm(), false, "stale term");
+        }
+
+        if (request.getTerm() > context.getCurrentTerm()) {
+            context.setCurrentTerm(request.getTerm());
+            context.setVotedFor(null);
+        }
+
+        boolean upToDate = isCandidateUpToDate(request.getLastLogTerm(), request.getLastLogIndex());
+        boolean canVote = context.getVotedFor() == null || context.getVotedFor().equals(request.getCandidateId());
+        if (canVote && upToDate) {
+            context.setVotedFor(request.getCandidateId());
+            context.getElectionTimer().reset();
+            return new RequestVoteResponse(context.getCurrentTerm(), true, "granted");
+        }
+        return new RequestVoteResponse(context.getCurrentTerm(), false, "already voted or log not up to date");
     }
 
     @Override
     public void onElectionTimeout() {
         context.transitionTo(new CandidateState(context));
+    }
+
+    private boolean isCandidateUpToDate(long candidateTerm, long candidateIndex) {
+        long lastTerm = context.lastLogTerm();
+        long lastIndex = context.lastLogIndex();
+        if (candidateTerm != lastTerm) {
+            return candidateTerm > lastTerm;
+        }
+        return candidateIndex >= lastIndex;
     }
 }
