@@ -1,9 +1,12 @@
 package allyouneed.raft.rpc;
 
 public class RequestVoteResponse {
-    private final long term;
-    private final boolean voteGranted;
-    private final String reason;
+    private long term;
+    private boolean voteGranted;
+    private String reason;
+
+    public RequestVoteResponse() {
+    }
 
     public RequestVoteResponse(long term, boolean voteGranted, String reason) {
         this.term = term;

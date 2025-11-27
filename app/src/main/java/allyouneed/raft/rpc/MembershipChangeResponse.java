@@ -1,9 +1,12 @@
 package allyouneed.raft.rpc;
 
 public class MembershipChangeResponse {
-    private final long term;
-    private final boolean success;
-    private final String message;
+    private long term;
+    private boolean success;
+    private String message;
+
+    public MembershipChangeResponse() {
+    }
 
     public MembershipChangeResponse(long term, boolean success, String message) {
         this.term = term;

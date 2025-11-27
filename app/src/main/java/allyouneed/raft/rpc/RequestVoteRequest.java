@@ -5,10 +5,13 @@ import allyouneed.common.NodeId;
 import java.util.Objects;
 
 public class RequestVoteRequest {
-    private final long term;
-    private final NodeId candidateId;
-    private final long lastLogIndex;
-    private final long lastLogTerm;
+    private long term;
+    private NodeId candidateId;
+    private long lastLogIndex;
+    private long lastLogTerm;
+
+    public RequestVoteRequest() {
+    }
 
     public RequestVoteRequest(long term, NodeId candidateId, long lastLogIndex, long lastLogTerm) {
         this.term = term;

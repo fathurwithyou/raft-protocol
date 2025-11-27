@@ -1,9 +1,12 @@
 package allyouneed.raft.rpc;
 
 public class AppendEntriesResponse {
-    private final long term;
-    private final boolean success;
-    private final long matchIndex;
+    private long term;
+    private boolean success;
+    private long matchIndex;
+
+    public AppendEntriesResponse() {
+    }
 
     public AppendEntriesResponse(long term, boolean success, long matchIndex) {
         this.term = term;

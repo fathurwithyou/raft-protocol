@@ -1,6 +1,9 @@
 package allyouneed.raft;
 
 import allyouneed.common.NodeId;
+import allyouneed.common.ClientRequest;
+import allyouneed.common.ClientResponse;
+import allyouneed.common.ResultStatus;
 import allyouneed.raft.log.InMemoryLogStorage;
 import allyouneed.raft.log.LogStorage;
 import allyouneed.raft.rpc.AppendEntriesRequest;
@@ -57,6 +60,72 @@ public class RaftNode {
 
     public RequestVoteResponse requestVote(RequestVoteRequest request) {
         return context.getCurrentState().handleRequestVote(request);
+    }
+
+    public ClientResponse handleClient(ClientRequest request) {
+        boolean isLeader = context.getCurrentState() instanceof allyouneed.raft.state.LeaderState;
+        if (!isLeader) {
+            return new ClientResponse(ResultStatus.REDIRECT, "Not leader", null, context.getLeaderId());
+        }
+        long newIndex = appendClientCommand(request);
+        waitForCommit(newIndex);
+        Object result = readResultAfterCommit(request);
+        return new ClientResponse(ResultStatus.SUCCESS, "OK", result, context.getSelfId());
+    }
+
+    public ClientResponse requestLog() {
+        boolean isLeader = context.getCurrentState() instanceof allyouneed.raft.state.LeaderState;
+        if (!isLeader) {
+            return new ClientResponse(ResultStatus.REDIRECT, "Not leader", null, context.getLeaderId());
+        }
+        return new ClientResponse(ResultStatus.SUCCESS, "OK", context.getLogStorage().sliceFrom(1), context.getSelfId());
+    }
+
+    private long appendClientCommand(ClientRequest request) {
+        String verb = request.getCommand();
+        String key = request.getKey();
+        String value = request.getValue();
+        byte[] data = RaftStateMachine.encode(verb, key, value);
+        long index = context.getLogStorage().lastIndex() + 1;
+        long term = context.getCurrentTerm();
+        context.getLogStorage().append(new allyouneed.raft.log.LogEntry(index, term, allyouneed.raft.log.LogEntry.Type.NORMAL, data));
+        context.updateMatchIndex(context.getSelfId(), index);
+        return index;
+    }
+
+    private void waitForCommit(long targetIndex) {
+        long timeoutMs = 2000;
+        long start = System.currentTimeMillis();
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (context.getCommitIndex() >= targetIndex) {
+                return;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private Object readResultAfterCommit(ClientRequest request) {
+        String op = request.getCommand().toUpperCase();
+        if (context.getStateMachine() instanceof RaftStateMachine sm) {
+            switch (op) {
+                case "GET":
+                    return sm.getStore().get(request.getKey());
+                case "STRLEN":
+                    return sm.getStore().strlen(request.getKey());
+                case "DEL":
+                    return sm.getStore().del(request.getKey());
+                case "PING":
+                    return sm.getStore().ping();
+                default:
+                    return "OK";
+            }
+        }
+        return null;
     }
 
     public void shutdown() {

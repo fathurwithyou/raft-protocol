@@ -1,4 +1,7 @@
 package allyouneed.common;
 
-public class ResultStatus {
+public enum ResultStatus {
+    SUCCESS,
+    REDIRECT,
+    ERROR
 }

@@ -10,10 +10,13 @@ public class MembershipChangeRequest {
         REMOVE
     }
 
-    private final long term;
-    private final NodeId leaderId;
-    private final Operation operation;
-    private final NodeId target;
+    private long term;
+    private NodeId leaderId;
+    private Operation operation;
+    private NodeId target;
+
+    public MembershipChangeRequest() {
+    }
 
     public MembershipChangeRequest(long term, NodeId leaderId, Operation operation, NodeId target) {
         this.term = term;

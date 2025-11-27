@@ -6,8 +6,11 @@ import java.util.Objects;
  * Identifier for a Raft node (host + port).
  */
 public class NodeId {
-    private final String host;
-    private final int port;
+    private String host;
+    private int port;
+
+    public NodeId() {
+    }
 
     public NodeId(String host, int port) {
         this.host = Objects.requireNonNull(host, "host");

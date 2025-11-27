@@ -34,6 +34,10 @@ public class RaftStateMachine implements StateMachine {
         return cmd.apply(store);
     }
 
+    public KeyValueStore getStore() {
+        return store;
+    }
+
     /**
      * Encode a command into a byte[] suitable for LogEntry data.
      */

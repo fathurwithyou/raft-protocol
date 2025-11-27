@@ -9,12 +9,15 @@ import java.util.List;
 import java.util.Objects;
 
 public class AppendEntriesRequest {
-    private final long term;
-    private final NodeId leaderId;
-    private final long prevLogIndex;
-    private final long prevLogTerm;
-    private final List<LogEntry> entries;
-    private final long leaderCommit;
+    private long term;
+    private NodeId leaderId;
+    private long prevLogIndex;
+    private long prevLogTerm;
+    private List<LogEntry> entries;
+    private long leaderCommit;
+
+    public AppendEntriesRequest() {
+    }
 
     public AppendEntriesRequest(long term,
                                 NodeId leaderId,
