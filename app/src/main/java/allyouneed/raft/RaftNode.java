@@ -18,6 +18,9 @@ import allyouneed.raft.timer.HeartbeatScheduler;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Facade for a Raft node, delegating to role-specific state classes.
@@ -31,9 +34,10 @@ public class RaftNode {
                     StateMachine stateMachine,
                     LogStorage logStorage,
                     ElectionTimer electionTimer,
-                    HeartbeatScheduler heartbeatScheduler) {
+                    HeartbeatScheduler heartbeatScheduler,
+                    allyouneed.raft.state.PersistentState persistentState) {
         Objects.requireNonNull(peers, "peers");
-        this.context = new RaftContext(selfId, logStorage, stateMachine, transport, electionTimer, heartbeatScheduler);
+        this.context = new RaftContext(selfId, logStorage, stateMachine, transport, electionTimer, heartbeatScheduler, persistentState);
         this.context.setPeers(peers);
         this.context.transitionTo(new FollowerState(context));
         startTimers();
@@ -47,7 +51,21 @@ public class RaftNode {
         StateMachine sm = new RaftStateMachine();
         ElectionTimer electionTimer = new ElectionTimer(Duration.ofMillis(150), Duration.ofMillis(300));
         HeartbeatScheduler heartbeatScheduler = new HeartbeatScheduler(Duration.ofMillis(50));
-        return new RaftNode(selfId, peers, transport, sm, storage, electionTimer, heartbeatScheduler);
+        allyouneed.raft.state.PersistentState persistentState = new allyouneed.raft.state.InMemoryPersistentState();
+        return new RaftNode(selfId, peers, transport, sm, storage, electionTimer, heartbeatScheduler, persistentState);
+    }
+
+    /**
+     * Create RaftNode with file-based persistent state.
+     */
+    public static RaftNode withFilePersistence(NodeId selfId, List<NodeId> peers, RaftTransport transport, java.nio.file.Path dataDir) {
+        LogStorage storage = new InMemoryLogStorage();
+        StateMachine sm = new RaftStateMachine();
+        ElectionTimer electionTimer = new ElectionTimer(Duration.ofMillis(150), Duration.ofMillis(300));
+        HeartbeatScheduler heartbeatScheduler = new HeartbeatScheduler(Duration.ofMillis(50));
+        java.nio.file.Path stateFile = dataDir.resolve("raft-state.json");
+        allyouneed.raft.state.PersistentState persistentState = new allyouneed.raft.state.FilePersistentState(stateFile);
+        return new RaftNode(selfId, peers, transport, sm, storage, electionTimer, heartbeatScheduler, persistentState);
     }
 
     private void startTimers() {
@@ -68,7 +86,17 @@ public class RaftNode {
             return new ClientResponse(ResultStatus.REDIRECT, "Not leader", null, context.getLeaderId());
         }
         long newIndex = appendClientCommand(request);
-        waitForCommit(newIndex);
+        
+        // Wait for quorum-based commit with timeout
+        CompletableFuture<Void> commitFuture = context.waitForCommit(newIndex);
+        try {
+            commitFuture.get(2000, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            return new ClientResponse(ResultStatus.TIMEOUT, "Commit timeout", null, context.getSelfId());
+        } catch (Exception e) {
+            return new ClientResponse(ResultStatus.ERROR, "Commit failed: " + e.getMessage(), null, context.getSelfId());
+        }
+        
         Object result = readResultAfterCommit(request);
         return new ClientResponse(ResultStatus.SUCCESS, "OK", result, context.getSelfId());
     }
@@ -81,6 +109,35 @@ public class RaftNode {
         return new ClientResponse(ResultStatus.SUCCESS, "OK", context.getLogStorage().sliceFrom(1), context.getSelfId());
     }
 
+    public ClientResponse handleMembershipChange(MembershipChange change) {
+        boolean isLeader = context.getCurrentState() instanceof allyouneed.raft.state.LeaderState;
+        if (!isLeader) {
+            return new ClientResponse(ResultStatus.REDIRECT, "Not leader", null, context.getLeaderId());
+        }
+
+        // Encode membership change as JSON
+        String json = allyouneed.util.JsonUtils.toJson(change);
+        byte[] data = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        // Append to log
+        long index = context.getLogStorage().lastIndex() + 1;
+        long term = context.getCurrentTerm();
+        context.getLogStorage().append(new allyouneed.raft.log.LogEntry(index, term, allyouneed.raft.log.LogEntry.Type.MEMBERSHIP, data));
+        context.updateMatchIndex(context.getSelfId(), index);
+
+        // Wait for commit
+        CompletableFuture<Void> commitFuture = context.waitForCommit(index);
+        try {
+            commitFuture.get(2000, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            return new ClientResponse(ResultStatus.TIMEOUT, "Membership change timeout", null, context.getSelfId());
+        } catch (Exception e) {
+            return new ClientResponse(ResultStatus.ERROR, "Membership change failed: " + e.getMessage(), null, context.getSelfId());
+        }
+
+        return new ClientResponse(ResultStatus.SUCCESS, "Membership change applied", null, context.getSelfId());
+    }
+
     private long appendClientCommand(ClientRequest request) {
         String verb = request.getCommand();
         String key = request.getKey();
@@ -91,22 +148,6 @@ public class RaftNode {
         context.getLogStorage().append(new allyouneed.raft.log.LogEntry(index, term, allyouneed.raft.log.LogEntry.Type.NORMAL, data));
         context.updateMatchIndex(context.getSelfId(), index);
         return index;
-    }
-
-    private void waitForCommit(long targetIndex) {
-        long timeoutMs = 2000;
-        long start = System.currentTimeMillis();
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            if (context.getCommitIndex() >= targetIndex) {
-                return;
-            }
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
     }
 
     private Object readResultAfterCommit(ClientRequest request) {
@@ -145,5 +186,33 @@ public class RaftNode {
      */
     public void becomeLeaderForTest() {
         forceLeaderForTest();
+    }
+
+    public boolean isLeader() {
+        return context.getCurrentState() instanceof allyouneed.raft.state.LeaderState;
+    }
+
+    public boolean isFollower() {
+        return context.getCurrentState() instanceof allyouneed.raft.state.FollowerState;
+    }
+
+    public boolean isCandidate() {
+        return context.getCurrentState() instanceof allyouneed.raft.state.CandidateState;
+    }
+
+    public long getCurrentTerm() {
+        return context.getCurrentTerm();
+    }
+
+    public NodeId getSelfId() {
+        return context.getSelfId();
+    }
+
+    public long getLogSize() {
+        return context.getLogStorage().lastIndex();
+    }
+
+    public long getCommitIndex() {
+        return context.getCommitIndex();
     }
 }
