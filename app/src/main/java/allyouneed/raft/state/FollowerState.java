@@ -4,6 +4,7 @@ import allyouneed.raft.rpc.AppendEntriesRequest;
 import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
 
 import java.util.Optional;
 
@@ -11,6 +12,7 @@ import java.util.Optional;
  * Follower role behavior stub. Detailed Raft logic will be added incrementally.
  */
 public class FollowerState implements RaftState {
+    private static final LoggerFactory.Logger logger = LoggerFactory.getLogger(FollowerState.class);
     private final RaftContext context;
 
     public FollowerState(RaftContext context) {
@@ -19,6 +21,7 @@ public class FollowerState implements RaftState {
 
     @Override
     public void onEnter() {
+        logger.info("[%s] Transitioned to FOLLOWER (term=%d)", context.getSelfId(), context.getCurrentTerm());
         context.getHeartbeatScheduler().stop();
         context.getElectionTimer().reset();
     }
@@ -30,6 +33,9 @@ public class FollowerState implements RaftState {
 
     @Override
     public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
+        logger.debug("[%s] Received AppendEntries from %s (term=%d, prevIdx=%d, entries=%d)", 
+                context.getSelfId(), request.getLeaderId(), request.getTerm(), 
+                request.getPrevLogIndex(), request.getEntries().size());
         if (request.getTerm() < context.getCurrentTerm()) {
             return new AppendEntriesResponse(context.getCurrentTerm(), false, context.getLogStorage().lastIndex());
         }
@@ -96,6 +102,7 @@ public class FollowerState implements RaftState {
 
     @Override
     public void onElectionTimeout() {
+        logger.info("[%s] Election timeout, becoming CANDIDATE", context.getSelfId());
         context.transitionTo(new CandidateState(context));
     }
 

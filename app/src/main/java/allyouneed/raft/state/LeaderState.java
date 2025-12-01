@@ -4,6 +4,7 @@ import allyouneed.raft.rpc.AppendEntriesRequest;
 import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,7 @@ import java.util.Optional;
  * Leader role behavior stub. Will push heartbeats and replicate logs.
  */
 public class LeaderState implements RaftState {
+    private static final LoggerFactory.Logger logger = LoggerFactory.getLogger(LeaderState.class);
     private final RaftContext context;
 
     public LeaderState(RaftContext context) {
@@ -23,6 +25,8 @@ public class LeaderState implements RaftState {
     public void onEnter() {
         context.setLeaderId(context.getSelfId());
         context.initializeLeaderState(context.lastLogIndex());
+        logger.info("[%s] Transitioned to LEADER (term=%d, peers=%d)", 
+                context.getSelfId(), context.getCurrentTerm(), context.getPeers().size());
         context.getHeartbeatScheduler().start(this::sendHeartbeats);
     }
 
@@ -93,6 +97,8 @@ public class LeaderState implements RaftState {
                 if (candidateCommit > context.getCommitIndex()) {
                     Optional<allyouneed.raft.log.LogEntry> entry = context.getLogStorage().get(candidateCommit);
                     if (entry.isPresent() && entry.get().getTerm() == term) {
+                        logger.debug("[%s] Advancing commit index from %d to %d", 
+                                context.getSelfId(), context.getCommitIndex(), candidateCommit);
                         context.advanceCommitIndex(candidateCommit);
                     }
                 }

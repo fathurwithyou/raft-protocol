@@ -4,6 +4,7 @@ import allyouneed.raft.rpc.AppendEntriesRequest;
 import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -11,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Candidate role behavior stub. Will be extended with vote collection.
  */
 public class CandidateState implements RaftState {
+    private static final LoggerFactory.Logger logger = LoggerFactory.getLogger(CandidateState.class);
     private final RaftContext context;
     private final AtomicInteger votes = new AtomicInteger(0);
 
@@ -25,6 +27,8 @@ public class CandidateState implements RaftState {
         context.setVotedFor(context.getSelfId());
         votes.set(1); // vote for self
         context.setLeaderId(null);
+        logger.info("[%s] Transitioned to CANDIDATE (term=%d, quorum=%d)", 
+                context.getSelfId(), newTerm, context.quorumSize());
         requestVotes(newTerm);
         context.getElectionTimer().reset();
     }
@@ -75,7 +79,11 @@ public class CandidateState implements RaftState {
                 }
                 if (resp.isVoteGranted()) {
                     int count = votes.incrementAndGet();
+                    logger.info("[%s] Received vote from %s (votes=%d/%d)", 
+                            context.getSelfId(), peer, count, context.quorumSize());
                     if (count >= context.quorumSize()) {
+                        logger.info("[%s] Won election with %d votes, becoming LEADER", 
+                                context.getSelfId(), count);
                         context.transitionTo(new LeaderState(context));
                         return;
                     }
