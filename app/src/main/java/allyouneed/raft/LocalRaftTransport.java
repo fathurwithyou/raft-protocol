@@ -22,6 +22,10 @@ public class LocalRaftTransport implements RaftTransport {
         registry.put(Objects.requireNonNull(id, "id"), Objects.requireNonNull(node, "node"));
     }
 
+    public void unregister(NodeId id) {
+        registry.remove(id);
+    }
+
     private RaftNode target(NodeId id) {
         RaftNode node = registry.get(id);
         if (node == null) {
