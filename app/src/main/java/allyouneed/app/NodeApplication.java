@@ -5,6 +5,8 @@ import allyouneed.raft.RaftNode;
 import allyouneed.transport.http.HttpRaftTransport;
 import allyouneed.transport.http.HttpRpcServer;
 
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -12,7 +14,7 @@ import java.util.stream.Collectors;
 public class NodeApplication {
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.err.println("Usage: NodeApplication <host> <port> [peerHost:peerPort,...]");
+            System.err.println("Usage: NodeApplication <host> <port> [peerHost:peerPort,...] [dataDir]");
             System.exit(1);
         }
         String host = args[0];
@@ -25,9 +27,12 @@ public class NodeApplication {
                     .collect(Collectors.toList());
         }
 
+        // Optional data directory for persistence
+        Path dataDir = args.length >= 4 ? Paths.get(args[3]) : Paths.get("data", "node-" + port);
+
         NodeId self = new NodeId(host, port);
         HttpRaftTransport transport = new HttpRaftTransport(host, port);
-        RaftNode node = RaftNode.withDefaults(self, peers, transport);
+        RaftNode node = RaftNode.withFilePersistence(self, peers, transport, dataDir);
         HttpRpcServer server = new HttpRpcServer(port, node);
         server.start();
 
