@@ -5,25 +5,66 @@ plugins {
 repositories {
     mavenCentral()
 }
-dependencies {
-    implementation libs.guava
-    implementation 'com.google.code.gson:gson:2.10.1'
 
-    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.10.2'
-    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.10.2'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+dependencies {
+    implementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
+
+application {
+    mainClass.set('allyouneed.app.NodeApplication')
+}
+
+// Task: Run Raft Cluster Client
+task runClient(type: JavaExec) {
+    group = 'application'
+    description = 'Run the Raft Cluster Client CLI'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'allyouneed.app.ClientCliApplication'
+    standardInput = System.in
+    
+    if (project.hasProperty('appArgs')) {
+        args project.appArgs.split(',')
+    } else {
+        args 'localhost:8001', 'localhost:8002', 'localhost:8003'
+    }
+}
+
+// Task: Run Node 1
+task runNode1(type: JavaExec) {
+    group = 'application'
+    description = 'Run Raft Node 1 (localhost:8001)'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'allyouneed.app.NodeApplication'
+    args 'localhost', '8001', 'localhost:8002,localhost:8003'
+}
+
+// Task: Run Node 2
+task runNode2(type: JavaExec) {
+    group = 'application'
+    description = 'Run Raft Node 2 (localhost:8002)'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'allyouneed.app.NodeApplication'
+    args 'localhost', '8002', 'localhost:8001,localhost:8003'
+}
+
+// Task: Run Node 3
+task runNode3(type: JavaExec) {
+    group = 'application'
+    description = 'Run Raft Node 3 (localhost:8003)'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'allyouneed.app.NodeApplication'
+    args 'localhost', '8003', 'localhost:8001,localhost:8002'
+}
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
     }
 }
 
-application {
-    mainClass = 'allyouneed.app.NodeApplication'
-}
-
-test {
+tasks.named('test') {
     useJUnitPlatform()
-    failOnNoDiscoveredTests = false
 }

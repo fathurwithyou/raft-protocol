@@ -33,7 +33,7 @@ public class HttpRaftTransport implements RaftTransport {
                     String response = new HttpRpcClient(target.getHost(), target.getPort()).post("/raft/appendEntries", body);
                     return JsonUtils.fromJson(response, AppendEntriesResponse.class);
                 } catch (Exception e) {
-                    // Only log on last retry to reduce noise
+                    logger.debug("AppendEntries to %s failed: %s", target, e.getMessage());
                     throw e;
                 }
             });
@@ -52,7 +52,7 @@ public class HttpRaftTransport implements RaftTransport {
                     String response = new HttpRpcClient(target.getHost(), target.getPort()).post("/raft/requestVote", body);
                     return JsonUtils.fromJson(response, RequestVoteResponse.class);
                 } catch (Exception e) {
-                    // Only log on last retry to reduce noise
+                    logger.debug("RequestVote to %s failed: %s", target, e.getMessage());
                     throw e;
                 }
             });
@@ -71,7 +71,7 @@ public class HttpRaftTransport implements RaftTransport {
                     String response = new HttpRpcClient(target.getHost(), target.getPort()).post("/raft/membership", body);
                     return JsonUtils.fromJson(response, MembershipChangeResponse.class);
                 } catch (Exception e) {
-                    // Only log on last retry to reduce noise
+                    logger.debug("MembershipChange to %s failed: %s", target, e.getMessage());
                     throw e;
                 }
             });
