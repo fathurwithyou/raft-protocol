@@ -29,6 +29,10 @@ public class RaftStateMachine implements StateMachine {
 
     @Override
     public Object apply(LogEntry entry) {
+        if (entry.getType() == LogEntry.Type.MEMBERSHIP) {
+            // Membership changes are handled by RaftContext, not by KV store
+            return null;
+        }
         String payload = new String(entry.getData(), StandardCharsets.UTF_8);
         Command cmd = parseCommand(payload);
         return cmd.apply(store);
