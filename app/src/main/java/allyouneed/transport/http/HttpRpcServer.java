@@ -51,6 +51,11 @@ public class HttpRpcServer implements RpcServer {
                 ClientResponse resp = raftNode.requestLog();
                 return JsonUtils.toJson(resp);
             }));
+            server.createContext("/raft/membership", new JsonHandler(allyouneed.raft.MembershipChange.class, body -> {
+                allyouneed.raft.MembershipChange change = JsonUtils.fromJson(body, allyouneed.raft.MembershipChange.class);
+                ClientResponse resp = raftNode.handleMembershipChange(change);
+                return JsonUtils.toJson(resp);
+            }));
             server.start();
         } catch (IOException e) {
             throw new RuntimeException(e);
