@@ -8,6 +8,9 @@ import allyouneed.util.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.CompletableFuture;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Candidate role behavior stub. Will be extended with vote collection.
@@ -23,7 +26,7 @@ public class CandidateState implements RaftState {
 
     @Override
     public void onEnter() {
-        long jitter = ThreadLocalRandom.current().nextLong(50, 200);
+        long jitter = ThreadLocalRandom.current().nextLong(150, 500);
         try {
             Thread.sleep(jitter);
         } catch (InterruptedException e) {
@@ -36,11 +39,14 @@ public class CandidateState implements RaftState {
         votes.set(1); // vote for self
         context.setLeaderId(null);
         logger.info("Became candidate term=%d", newTerm);
-        if (votes.get() >= context.quorumSize()) {
-            logger.info("Self-election succeeded with quorum=%d", context.quorumSize());
+
+        // Only self-elect if this is a single-node cluster (no peers)
+        if (context.getPeers().isEmpty() && votes.get() >= context.quorumSize()) {
+            logger.info("Single-node self-election succeeded");
             context.transitionTo(new LeaderState(context));
             return;
         }
+
         requestVotes(newTerm);
         context.getElectionTimer().reset();
     }
@@ -81,23 +87,41 @@ public class CandidateState implements RaftState {
         long lastTerm = context.lastLogTerm();
         RequestVoteRequest req = new RequestVoteRequest(term, context.getSelfId(), lastIndex, lastTerm);
 
-        for (var peer : context.getPeers()) {
-            try {
-                RequestVoteResponse resp = context.getTransport().sendRequestVote(peer, req);
-                if (resp.getTerm() > context.getCurrentTerm()) {
-                    context.setCurrentTerm(resp.getTerm());
-                    context.transitionTo(new FollowerState(context));
-                    return;
-                }
-                if (resp.isVoteGranted()) {
-                    int count = votes.incrementAndGet();
-                    if (count >= context.quorumSize()) {
-                        context.transitionTo(new LeaderState(context));
-                        return;
+        // Send RequestVote RPCs in parallel to all peers (per Raft spec)
+        List<CompletableFuture<Void>> futures = context.getPeers().stream()
+                .map(peer -> CompletableFuture.runAsync(() -> {
+                    try {
+                        RequestVoteResponse resp = context.getTransport().sendRequestVote(peer, req);
+                        handleVoteResponse(resp);
+                    } catch (Exception e) {
+                        // Transport errors count as no vote.
+                        logger.info("Failed to get vote from %s: %s", peer, e.getMessage());
                     }
-                }
-            } catch (Exception ignored) {
-                // Transport errors count as no vote.
+                }))
+                .collect(Collectors.toList());
+
+        // Wait for all responses (or failures) to complete
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+    }
+
+    private synchronized void handleVoteResponse(RequestVoteResponse resp) {
+        // If we already transitioned out of candidate state, ignore
+        if (!(context.getCurrentState() instanceof CandidateState)) {
+            return;
+        }
+
+        if (resp.getTerm() > context.getCurrentTerm()) {
+            context.setCurrentTerm(resp.getTerm());
+            context.transitionTo(new FollowerState(context));
+            return;
+        }
+
+        if (resp.isVoteGranted()) {
+            int count = votes.incrementAndGet();
+            logger.info("Received vote, total=%d quorum=%d", count, context.quorumSize());
+            if (count >= context.quorumSize()) {
+                logger.info("Won election with %d votes", count);
+                context.transitionTo(new LeaderState(context));
             }
         }
     }
