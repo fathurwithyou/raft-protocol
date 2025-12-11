@@ -23,7 +23,7 @@ public class ClientCliApplication {
                 .collect(Collectors.toList());
         RaftClusterClient client = new RaftClusterClient(seeds);
         System.out.println("Connected to seeds: " + seeds);
-        System.out.println("Commands: ping | get <k> | set <k> <v> | append <k> <v> | strlen <k> | del <k> | request_log | quit");
+        System.out.println("Commands: ping | get <k> | set <k> <v> | append <k> <v> | strlen <k> | del <k> | request_log | add_member <host:port> | remove_member <host:port> | quit");
 
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
         while (true) {
@@ -65,6 +65,12 @@ public class ClientCliApplication {
                     break;
                 case "request_log":
                     respOpt = client.requestLog();
+                    break;
+                case "add_member":
+                    respOpt = client.changeMembership(true, tokens[1]);
+                    break;
+                case "remove_member":
+                    respOpt = client.changeMembership(false, tokens[1]);
                     break;
                 default:
                     System.out.println("Unknown command");
