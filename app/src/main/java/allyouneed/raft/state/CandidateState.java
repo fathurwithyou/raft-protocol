@@ -88,20 +88,20 @@ public class CandidateState implements RaftState {
         RequestVoteRequest req = new RequestVoteRequest(term, context.getSelfId(), lastIndex, lastTerm);
 
         // Send RequestVote RPCs in parallel to all peers (per Raft spec)
-        List<CompletableFuture<Void>> futures = context.getPeers().stream()
-                .map(peer -> CompletableFuture.runAsync(() -> {
-                    try {
-                        RequestVoteResponse resp = context.getTransport().sendRequestVote(peer, req);
-                        handleVoteResponse(resp);
-                    } catch (Exception e) {
-                        // Transport errors count as no vote.
-                        logger.info("Failed to get vote from %s: %s", peer, e.getMessage());
-                    }
-                }))
-                .collect(Collectors.toList());
-
-        // Wait for all responses (or failures) to complete
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+        // Fire-and-forget: don't block waiting for responses
+        // Votes will be counted asynchronously, and if we don't get quorum,
+        // election timer will fire and we'll try again
+        for (var peer : context.getPeers()) {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    RequestVoteResponse resp = context.getTransport().sendRequestVote(peer, req);
+                    handleVoteResponse(resp);
+                } catch (Exception e) {
+                    // Transport errors count as no vote.
+                    logger.info("Failed to get vote from %s: %s", peer, e.getMessage());
+                }
+            });
+        }
     }
 
     private synchronized void handleVoteResponse(RequestVoteResponse resp) {

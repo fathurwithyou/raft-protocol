@@ -10,6 +10,7 @@ import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
 import allyouneed.util.JsonUtils;
 import allyouneed.util.LoggerFactory;
+import allyouneed.util.RetryPolicy;
 
 /**
  * HTTP-based implementation of RaftTransport using JsonUtils for serialization.
@@ -31,7 +32,10 @@ public class HttpRaftTransport implements RaftTransport {
     @Override
     public RequestVoteResponse sendRequestVote(NodeId target, RequestVoteRequest request) {
         String body = JsonUtils.toJson(request);
-        String response = new HttpRpcClient(target.getHost(), target.getPort()).post("/raft/requestVote", body);
+        // Use no-retry policy for RequestVote - we want fast failure
+        // If vote request fails, we'll try again in next election round
+        RetryPolicy noRetry = new RetryPolicy(1, 0);
+        String response = new HttpRpcClient(target.getHost(), target.getPort(), noRetry).post("/raft/requestVote", body);
         logger.info("RequestVote to %s:%d term=%d lastIndex=%d", target.getHost(), target.getPort(), request.getTerm(), request.getLastLogIndex());
         return JsonUtils.fromJson(response, RequestVoteResponse.class);
     }
