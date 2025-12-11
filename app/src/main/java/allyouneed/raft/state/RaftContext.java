@@ -4,8 +4,15 @@ import allyouneed.common.NodeId;
 import allyouneed.raft.RaftTransport;
 import allyouneed.raft.StateMachine;
 import allyouneed.raft.log.LogStorage;
+import allyouneed.raft.log.LogEntry;
+import allyouneed.raft.persistence.InMemoryPersistentStateStore;
+import allyouneed.raft.persistence.PersistentState;
+import allyouneed.raft.persistence.PersistentStateStore;
+import allyouneed.raft.rpc.MembershipChangeRequest;
 import allyouneed.raft.timer.ElectionTimer;
 import allyouneed.raft.timer.HeartbeatScheduler;
+import allyouneed.util.JsonUtils;
+import allyouneed.util.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -13,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * Holds Raft node mutable state and shared services for role implementations.
@@ -24,6 +32,8 @@ public class RaftContext {
     private final RaftTransport transport;
     private final ElectionTimer electionTimer;
     private final HeartbeatScheduler heartbeatScheduler;
+    private final PersistentStateStore persistentStateStore;
+    private final LoggerFactory.Logger logger = LoggerFactory.getLogger(RaftContext.class);
 
     private volatile long currentTerm = 0;
     private volatile NodeId votedFor = null;
@@ -35,22 +45,29 @@ public class RaftContext {
     private final List<NodeId> peers = new ArrayList<>();
     private final Map<NodeId, Long> nextIndex = new HashMap<>();
     private final Map<NodeId, Long> matchIndex = new HashMap<>();
+    private final Map<Long, Object> appliedResults = new HashMap<>();
 
     public RaftContext(NodeId selfId,
                        LogStorage logStorage,
                        StateMachine stateMachine,
                        RaftTransport transport,
                        ElectionTimer electionTimer,
-                       HeartbeatScheduler heartbeatScheduler) {
+                       HeartbeatScheduler heartbeatScheduler,
+                       PersistentStateStore persistentStateStore) {
         this.selfId = Objects.requireNonNull(selfId, "selfId");
         this.logStorage = Objects.requireNonNull(logStorage, "logStorage");
         this.stateMachine = Objects.requireNonNull(stateMachine, "stateMachine");
         this.transport = Objects.requireNonNull(transport, "transport");
         this.electionTimer = Objects.requireNonNull(electionTimer, "electionTimer");
         this.heartbeatScheduler = Objects.requireNonNull(heartbeatScheduler, "heartbeatScheduler");
+        this.persistentStateStore = persistentStateStore == null ? new InMemoryPersistentStateStore() : persistentStateStore;
+        restorePersistentState();
     }
 
     public synchronized void transitionTo(RaftState newState) {
+        String from = currentState == null ? "none" : currentState.getClass().getSimpleName();
+        String to = newState == null ? "none" : newState.getClass().getSimpleName();
+        logger.info("State transition %s -> %s (term %d)", from, to, currentTerm);
         if (currentState != null) {
             currentState.onExit();
         }
@@ -95,6 +112,7 @@ public class RaftContext {
     public synchronized void setCurrentTerm(long currentTerm) {
         this.currentTerm = currentTerm;
         this.votedFor = null;
+        persistState();
     }
 
     public synchronized NodeId getVotedFor() {
@@ -103,6 +121,7 @@ public class RaftContext {
 
     public synchronized void setVotedFor(NodeId votedFor) {
         this.votedFor = votedFor;
+        persistState();
     }
 
     public synchronized long getCommitIndex() {
@@ -165,6 +184,14 @@ public class RaftContext {
         return new HashMap<>(nextIndex);
     }
 
+    public synchronized long getNextIndex(NodeId peer) {
+        return nextIndex.getOrDefault(peer, 1L);
+    }
+
+    public synchronized Map<NodeId, Long> getMatchIndexSnapshot() {
+        return new HashMap<>(matchIndex);
+    }
+
     public synchronized void updateNextIndex(NodeId peer, long newNext) {
         nextIndex.put(peer, newNext);
     }
@@ -173,16 +200,31 @@ public class RaftContext {
         matchIndex.put(peer, matched);
     }
 
-    public synchronized long computeCommitIndex() {
-        // Collect match indices including self, find median (majority).
-        List<Long> indices = new ArrayList<>(matchIndex.values());
-        indices.add(commitIndex); // ensure commitIndex is considered even if maps empty
-        Collections.sort(indices);
-        int majorityIndex = indices.size() - quorumSize();
-        if (majorityIndex < 0) {
-            majorityIndex = 0;
+    public synchronized int countReplicatedAtLeast(long index) {
+        int count = 0;
+        for (long matched : matchIndex.values()) {
+            if (matched >= index) {
+                count++;
+            }
         }
-        return indices.get(majorityIndex);
+        // Ensure self is counted even if not present in map.
+        if (!matchIndex.containsKey(selfId) && lastLogIndex() >= index) {
+            count++;
+        }
+        return count;
+    }
+
+    public synchronized long computeCommitIndex() {
+        List<Long> indices = new ArrayList<>(matchIndex.values());
+        if (indices.isEmpty()) {
+            indices.add(commitIndex);
+        }
+        indices.sort(Long::compareTo);
+        int pos = indices.size() - quorumSize();
+        if (pos < 0) {
+            pos = 0;
+        }
+        return indices.get(pos);
     }
 
     public synchronized void advanceCommitIndex(long newCommitIndex) {
@@ -195,8 +237,50 @@ public class RaftContext {
     private synchronized void applyCommitted() {
         while (lastApplied < commitIndex) {
             long next = lastApplied + 1;
-            logStorage.get(next).ifPresent(entry -> stateMachine.apply(entry));
+            logStorage.get(next).ifPresent(entry -> {
+                if (entry.getType() == LogEntry.Type.MEMBERSHIP) {
+                    applyMembershipEntry(entry);
+                } else {
+                    Object result = stateMachine.apply(entry);
+                    appliedResults.put(entry.getIndex(), result);
+                    logger.info("Applied log index=%d term=%d type=%s", entry.getIndex(), entry.getTerm(), entry.getType());
+                }
+            });
             lastApplied = next;
         }
+    }
+
+    private void applyMembershipEntry(LogEntry entry) {
+        MembershipChangeRequest change = JsonUtils.fromJson(new String(entry.getData(), java.nio.charset.StandardCharsets.UTF_8), MembershipChangeRequest.class);
+        List<NodeId> updatedPeers = new ArrayList<>(peers);
+        if (change.getOperation() == MembershipChangeRequest.Operation.ADD) {
+            if (!change.getTarget().equals(selfId) && updatedPeers.stream().noneMatch(p -> p.equals(change.getTarget()))) {
+                updatedPeers.add(change.getTarget());
+            }
+        } else if (change.getOperation() == MembershipChangeRequest.Operation.REMOVE) {
+            updatedPeers = updatedPeers.stream().filter(p -> !p.equals(change.getTarget())).collect(Collectors.toList());
+        }
+        peers.clear();
+        peers.addAll(updatedPeers);
+        logger.info("Applied membership change %s %s, peers=%s", change.getOperation(), change.getTarget(), peers);
+        if (currentState instanceof LeaderState) {
+            initializeLeaderState(lastLogIndex());
+        }
+    }
+
+    public synchronized Object consumeAppliedResult(long index) {
+        return appliedResults.remove(index);
+    }
+
+    private void restorePersistentState() {
+        PersistentState stored = persistentStateStore.load().orElse(null);
+        if (stored != null) {
+            this.currentTerm = stored.currentTerm();
+            this.votedFor = stored.votedFor();
+        }
+    }
+
+    private synchronized void persistState() {
+        persistentStateStore.save(new PersistentState(currentTerm, votedFor));
     }
 }

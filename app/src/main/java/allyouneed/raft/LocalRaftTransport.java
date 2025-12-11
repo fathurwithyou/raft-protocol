@@ -42,6 +42,6 @@ public class LocalRaftTransport implements RaftTransport {
 
     @Override
     public MembershipChangeResponse sendMembershipChange(NodeId target, MembershipChangeRequest request) {
-        throw new UnsupportedOperationException("Membership not implemented yet");
+        return target(target).handleMembershipChange(request);
     }
 }

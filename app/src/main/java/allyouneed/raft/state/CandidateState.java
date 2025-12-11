@@ -4,8 +4,10 @@ import allyouneed.raft.rpc.AppendEntriesRequest;
 import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Candidate role behavior stub. Will be extended with vote collection.
@@ -13,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class CandidateState implements RaftState {
     private final RaftContext context;
     private final AtomicInteger votes = new AtomicInteger(0);
+    private final LoggerFactory.Logger logger = LoggerFactory.getLogger(CandidateState.class);
 
     public CandidateState(RaftContext context) {
         this.context = context;
@@ -20,11 +23,24 @@ public class CandidateState implements RaftState {
 
     @Override
     public void onEnter() {
+        long jitter = ThreadLocalRandom.current().nextLong(50, 200);
+        try {
+            Thread.sleep(jitter);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
         long newTerm = context.getCurrentTerm() + 1;
         context.setCurrentTerm(newTerm);
         context.setVotedFor(context.getSelfId());
         votes.set(1); // vote for self
         context.setLeaderId(null);
+        logger.info("Became candidate term=%d", newTerm);
+        if (votes.get() >= context.quorumSize()) {
+            logger.info("Self-election succeeded with quorum=%d", context.quorumSize());
+            context.transitionTo(new LeaderState(context));
+            return;
+        }
         requestVotes(newTerm);
         context.getElectionTimer().reset();
     }

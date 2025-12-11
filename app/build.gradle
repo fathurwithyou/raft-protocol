@@ -20,7 +20,14 @@ java {
 }
 
 application {
-    mainClass = 'allyouneed.app.NodeApplication'
+    // Allow overriding main class via -PtargetMainClass; default to NodeApplication
+    def overrideMain = providers.gradleProperty("targetMainClass").orElse('allyouneed.app.NodeApplication')
+    mainClass = overrideMain.get()
+}
+
+// Keep stdin attached so CLI apps stay interactive when run via Gradle.
+tasks.named('run') {
+    standardInput = System.in
 }
 
 test {

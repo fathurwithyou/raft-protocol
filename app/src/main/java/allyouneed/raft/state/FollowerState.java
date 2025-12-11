@@ -4,6 +4,7 @@ import allyouneed.raft.rpc.AppendEntriesRequest;
 import allyouneed.raft.rpc.AppendEntriesResponse;
 import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
 
 import java.util.Optional;
 
@@ -12,6 +13,7 @@ import java.util.Optional;
  */
 public class FollowerState implements RaftState {
     private final RaftContext context;
+    private final LoggerFactory.Logger logger = LoggerFactory.getLogger(FollowerState.class);
 
     public FollowerState(RaftContext context) {
         this.context = context;
@@ -21,6 +23,7 @@ public class FollowerState implements RaftState {
     public void onEnter() {
         context.getHeartbeatScheduler().stop();
         context.getElectionTimer().reset();
+        logger.info("Entered Follower term=%d", context.getCurrentTerm());
     }
 
     @Override
@@ -39,6 +42,7 @@ public class FollowerState implements RaftState {
         }
 
         context.setLeaderId(request.getLeaderId());
+        logger.info("AppendEntries from leader %s term=%d prevIndex=%d entries=%d", request.getLeaderId(), request.getTerm(), request.getPrevLogIndex(), request.getEntries().size());
         context.getElectionTimer().reset();
 
         long lastIndex = context.getLogStorage().lastIndex();
@@ -89,6 +93,7 @@ public class FollowerState implements RaftState {
         if (canVote && upToDate) {
             context.setVotedFor(request.getCandidateId());
             context.getElectionTimer().reset();
+            logger.info("Voted for %s term=%d", request.getCandidateId(), request.getTerm());
             return new RequestVoteResponse(context.getCurrentTerm(), true, "granted");
         }
         return new RequestVoteResponse(context.getCurrentTerm(), false, "already voted or log not up to date");

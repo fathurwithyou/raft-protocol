@@ -3,6 +3,7 @@ package allyouneed.app;
 import allyouneed.client.RaftClusterClient;
 import allyouneed.common.ClientResponse;
 import allyouneed.common.NodeId;
+import allyouneed.common.ResultStatus;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -70,10 +71,13 @@ public class ClientCliApplication {
                     return;
             }
             if (respOpt.isEmpty()) {
-                System.out.println("No response from cluster");
+                System.out.println("Cluster unreachable. Tried nodes: " + client.getKnownTargets());
                 return;
             }
             ClientResponse resp = respOpt.get();
+            if (resp.getStatus() == ResultStatus.REDIRECT && resp.getLeaderId() != null) {
+                System.out.printf("Leader saat ini ada di %s:%d%n", resp.getLeaderId().getHost(), resp.getLeaderId().getPort());
+            }
             System.out.printf("[%s] %s\n", resp.getStatus(), resp.getData());
         } catch (Exception e) {
             System.out.println("Error: " + e.getMessage());
