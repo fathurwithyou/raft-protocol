@@ -22,9 +22,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
-/**
- * Holds Raft node mutable state and shared services for role implementations.
- */
 public class RaftContext {
     private final NodeId selfId;
     private final LogStorage logStorage;
@@ -61,6 +58,7 @@ public class RaftContext {
         this.electionTimer = Objects.requireNonNull(electionTimer, "electionTimer");
         this.heartbeatScheduler = Objects.requireNonNull(heartbeatScheduler, "heartbeatScheduler");
         this.persistentStateStore = persistentStateStore == null ? new InMemoryPersistentStateStore() : persistentStateStore;
+        
         restorePersistentState();
     }
 
@@ -166,7 +164,6 @@ public class RaftContext {
     }
 
     public synchronized int quorumSize() {
-        // Majority = floor(N/2) + 1 including self.
         return (peers.size() + 1) / 2 + 1;
     }
 
@@ -176,6 +173,16 @@ public class RaftContext {
         for (NodeId peer : peers) {
             nextIndex.put(peer, lastLogIndex + 1);
             matchIndex.put(peer, 0L);
+        }
+        matchIndex.put(selfId, lastLogIndex);
+    }
+    
+    public synchronized void ensureLeaderStateMaps(long lastLogIndex) {
+        nextIndex.keySet().removeIf(id -> !peers.contains(id));
+        matchIndex.keySet().removeIf(id -> !peers.contains(id));
+        for (NodeId peer : peers) {
+            nextIndex.putIfAbsent(peer, lastLogIndex + 1);
+            matchIndex.putIfAbsent(peer, 0L);
         }
         matchIndex.put(selfId, lastLogIndex);
     }
@@ -207,7 +214,6 @@ public class RaftContext {
                 count++;
             }
         }
-        // Ensure self is counted even if not present in map.
         if (!matchIndex.containsKey(selfId) && lastLogIndex() >= index) {
             count++;
         }
@@ -252,19 +258,55 @@ public class RaftContext {
 
     private void applyMembershipEntry(LogEntry entry) {
         MembershipChangeRequest change = JsonUtils.fromJson(new String(entry.getData(), java.nio.charset.StandardCharsets.UTF_8), MembershipChangeRequest.class);
+        
+        boolean isSelfTarget = change.getTarget().equals(selfId) || 
+                               change.getTarget().toString().equals(selfId.toString());
+
+        if (change.getOperation() == MembershipChangeRequest.Operation.REMOVE && isSelfTarget) {
+            logger.info("I have been removed from the cluster. Shutting down in 1s...");
+            new Thread(() -> {
+                try {
+                    Thread.sleep(1000); 
+                } catch (InterruptedException ignored) {}
+                
+                if (Boolean.getBoolean("raft.test.mode")) {
+                    logger.info("Test mode detected: Skipping System.exit(0). Stopping timers instead.");
+                    heartbeatScheduler.stop();
+                    electionTimer.stop();
+                } else {
+                    System.exit(0);
+                }
+            }).start();
+            
+            if (currentState instanceof LeaderState) {
+                transitionTo(new FollowerState(this));
+            }
+            return; 
+        }
+
         List<NodeId> updatedPeers = new ArrayList<>(peers);
         if (change.getOperation() == MembershipChangeRequest.Operation.ADD) {
-            if (!change.getTarget().equals(selfId) && updatedPeers.stream().noneMatch(p -> p.equals(change.getTarget()))) {
+            boolean alreadyExists = updatedPeers.stream().anyMatch(p -> 
+                p.equals(change.getTarget()) || p.toString().equals(change.getTarget().toString()));
+                
+            if (!isSelfTarget && !alreadyExists) {
                 updatedPeers.add(change.getTarget());
             }
         } else if (change.getOperation() == MembershipChangeRequest.Operation.REMOVE) {
-            updatedPeers = updatedPeers.stream().filter(p -> !p.equals(change.getTarget())).collect(Collectors.toList());
+            updatedPeers = updatedPeers.stream()
+                .filter(p -> !p.equals(change.getTarget()) && !p.toString().equals(change.getTarget().toString()))
+                .collect(Collectors.toList());
         }
+        
         peers.clear();
         peers.addAll(updatedPeers);
+        
+        persistState();
+        
         logger.info("Applied membership change %s %s, peers=%s", change.getOperation(), change.getTarget(), peers);
+        
         if (currentState instanceof LeaderState) {
-            initializeLeaderState(lastLogIndex());
+            ensureLeaderStateMaps(lastLogIndex());
         }
     }
 
@@ -277,10 +319,16 @@ public class RaftContext {
         if (stored != null) {
             this.currentTerm = stored.currentTerm();
             this.votedFor = stored.votedFor();
+            
+            if (stored.peers() != null && !stored.peers().isEmpty()) {
+                this.peers.clear();
+                this.peers.addAll(stored.peers());
+                logger.info("Restored configuration with %d peers: %s", peers.size(), peers);
+            }
         }
     }
 
     private synchronized void persistState() {
-        persistentStateStore.save(new PersistentState(currentTerm, votedFor));
+        persistentStateStore.save(new PersistentState(currentTerm, votedFor, new ArrayList<>(peers)));
     }
 }

@@ -5,50 +5,67 @@ import allyouneed.util.JsonUtils;
 import allyouneed.util.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 public class FilePersistentStateStore implements PersistentStateStore {
-    private final Path file;
+    private final Path filePath;
     private final LoggerFactory.Logger logger = LoggerFactory.getLogger(FilePersistentStateStore.class);
 
-    public FilePersistentStateStore(Path file) {
-        this.file = file;
+    public FilePersistentStateStore(Path filePath) {
+        this.filePath = filePath;
     }
 
     @Override
-    public Optional<PersistentState> load() {
-        if (!Files.exists(file)) {
+    public synchronized Optional<PersistentState> load() {
+        if (!Files.exists(filePath)) {
             return Optional.empty();
         }
         try {
-            String json = Files.readString(file, StandardCharsets.UTF_8);
-            Persisted dto = JsonUtils.fromJson(json, Persisted.class);
-            return Optional.of(new PersistentState(dto.currentTerm, dto.votedFor));
-        } catch (Exception e) {
-            logger.warn("Failed to load persistent state from %s: %s", file, e.getMessage());
+            String json = Files.readString(filePath);
+            StateDto dto = JsonUtils.fromJson(json, StateDto.class);
+            if (dto == null) {
+                return Optional.empty();
+            }
+            List<NodeId> peers = dto.peers != null ? dto.peers : new ArrayList<>();
+            return Optional.of(new PersistentState(dto.currentTerm, dto.votedFor, peers));
+        } catch (IOException e) {
+            logger.error("Failed to load persistent state", e);
             return Optional.empty();
         }
     }
 
     @Override
-    public void save(PersistentState state) {
+    public synchronized void save(PersistentState state) {
         try {
-            Files.createDirectories(file.getParent());
-            Persisted dto = new Persisted();
+            if (filePath.getParent() != null) {
+                Files.createDirectories(filePath.getParent());
+            }
+            StateDto dto = new StateDto();
             dto.currentTerm = state.currentTerm();
             dto.votedFor = state.votedFor();
+            dto.peers = state.peers();
+            
             String json = JsonUtils.toJson(dto);
-            Files.writeString(file, json, StandardCharsets.UTF_8);
-        } catch (IOException ignored) {
-            logger.error("Failed to persist state to %s", file);
+            Files.writeString(filePath, json, 
+                StandardOpenOption.CREATE, 
+                StandardOpenOption.WRITE, 
+                StandardOpenOption.TRUNCATE_EXISTING, 
+                StandardOpenOption.SYNC);
+        } catch (IOException e) {
+            logger.error("Failed to save persistent state", e);
         }
     }
 
-    private static class Persisted {
-        public long currentTerm;
-        public NodeId votedFor;
+    // Internal DTO for JSON serialization
+    private static class StateDto {
+        long currentTerm;
+        NodeId votedFor;
+        List<NodeId> peers;
     }
 }

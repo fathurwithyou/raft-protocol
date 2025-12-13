@@ -6,14 +6,11 @@ import allyouneed.raft.rpc.RequestVoteRequest;
 import allyouneed.raft.rpc.RequestVoteResponse;
 import allyouneed.util.LoggerFactory;
 
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.CompletableFuture;
-import java.util.List;
-import java.util.stream.Collectors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Candidate role behavior stub. Will be extended with vote collection.
+ * Candidate role behavior.
  */
 public class CandidateState implements RaftState {
     private final RaftContext context;
@@ -26,13 +23,6 @@ public class CandidateState implements RaftState {
 
     @Override
     public void onEnter() {
-        long jitter = ThreadLocalRandom.current().nextLong(150, 500);
-        try {
-            Thread.sleep(jitter);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return;
-        }
         long newTerm = context.getCurrentTerm() + 1;
         context.setCurrentTerm(newTerm);
         context.setVotedFor(context.getSelfId());
@@ -40,10 +30,7 @@ public class CandidateState implements RaftState {
         context.setLeaderId(null);
         logger.info("Became candidate term=%d", newTerm);
 
-        // Only self-elect if this is a single-node cluster (no peers)
-        if (context.getPeers().isEmpty() && votes.get() >= context.quorumSize()) {
-            logger.info("Single-node self-election succeeded");
-            context.transitionTo(new LeaderState(context));
+        if (checkForVictory()) {
             return;
         }
 
@@ -53,12 +40,10 @@ public class CandidateState implements RaftState {
 
     @Override
     public void onExit() {
-        // no-op for now
     }
 
     @Override
     public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
-        // Step down to follower when seeing a valid leader.
         if (request.getTerm() >= context.getCurrentTerm()) {
             context.setCurrentTerm(request.getTerm());
             context.transitionTo(new FollowerState(context));
@@ -87,17 +72,12 @@ public class CandidateState implements RaftState {
         long lastTerm = context.lastLogTerm();
         RequestVoteRequest req = new RequestVoteRequest(term, context.getSelfId(), lastIndex, lastTerm);
 
-        // Send RequestVote RPCs in parallel to all peers (per Raft spec)
-        // Fire-and-forget: don't block waiting for responses
-        // Votes will be counted asynchronously, and if we don't get quorum,
-        // election timer will fire and we'll try again
         for (var peer : context.getPeers()) {
             CompletableFuture.runAsync(() -> {
                 try {
                     RequestVoteResponse resp = context.getTransport().sendRequestVote(peer, req);
                     handleVoteResponse(resp);
                 } catch (Exception e) {
-                    // Transport errors count as no vote.
                     logger.info("Failed to get vote from %s: %s", peer, e.getMessage());
                 }
             });
@@ -105,7 +85,6 @@ public class CandidateState implements RaftState {
     }
 
     private synchronized void handleVoteResponse(RequestVoteResponse resp) {
-        // If we already transitioned out of candidate state, ignore
         if (!(context.getCurrentState() instanceof CandidateState)) {
             return;
         }
@@ -117,12 +96,18 @@ public class CandidateState implements RaftState {
         }
 
         if (resp.isVoteGranted()) {
-            int count = votes.incrementAndGet();
-            logger.info("Received vote, total=%d quorum=%d", count, context.quorumSize());
-            if (count >= context.quorumSize()) {
-                logger.info("Won election with %d votes", count);
-                context.transitionTo(new LeaderState(context));
-            }
+            votes.incrementAndGet();
+            checkForVictory();
         }
+    }
+
+    private boolean checkForVictory() {
+        int count = votes.get();
+        if (count >= context.quorumSize()) {
+            logger.info("Won election with %d votes", count);
+            context.transitionTo(new LeaderState(context));
+            return true;
+        }
+        return false;
     }
 }

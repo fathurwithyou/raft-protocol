@@ -1,1 +1,1 @@
-{"currentTerm":17774,"votedFor":{"host":"localhost","port":8001}}
+{"currentTerm":19586,"votedFor":{"host":"localhost","port":8001},"peers":[{"host":"localhost","port":8002},{"host":"localhost","port":8003}]}

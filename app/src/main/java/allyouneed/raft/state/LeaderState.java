@@ -9,10 +9,8 @@ import allyouneed.util.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Leader role behavior stub. Will push heartbeats and replicate logs.
- */
 public class LeaderState implements RaftState {
     private final RaftContext context;
     private static final long CLIENT_REPLICATION_TIMEOUT_MS = 3000;
@@ -25,7 +23,7 @@ public class LeaderState implements RaftState {
     @Override
     public void onEnter() {
         context.setLeaderId(context.getSelfId());
-        context.initializeLeaderState(context.lastLogIndex());
+        context.ensureLeaderStateMaps(context.lastLogIndex());
         context.getHeartbeatScheduler().start(this::sendHeartbeats);
         logger.info("Became leader term=%d peers=%s", context.getCurrentTerm(), context.getPeers());
     }
@@ -37,7 +35,6 @@ public class LeaderState implements RaftState {
 
     @Override
     public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
-        // If another leader appears with higher term, step down.
         if (request.getTerm() > context.getCurrentTerm()) {
             context.setCurrentTerm(request.getTerm());
             context.transitionTo(new FollowerState(context));
@@ -48,7 +45,6 @@ public class LeaderState implements RaftState {
 
     @Override
     public RequestVoteResponse handleRequestVote(RequestVoteRequest request) {
-        // Leaders ignore vote requests for now unless higher term.
         if (request.getTerm() > context.getCurrentTerm()) {
             context.setCurrentTerm(request.getTerm());
             context.transitionTo(new FollowerState(context));
@@ -59,18 +55,12 @@ public class LeaderState implements RaftState {
 
     @Override
     public void onElectionTimeout() {
-        // Leaders should not get election timeout; ignore.
     }
 
     private void sendHeartbeats() {
         replicateRound(context.getCurrentTerm());
     }
 
-    /**
-     * Replicate log to peers until the given entry is stored on a quorum and committed.
-     *
-     * @return true if entry committed, false on timeout or step down.
-     */
     public boolean replicateUntilCommitted(long entryIndex) {
         long deadline = System.currentTimeMillis() + CLIENT_REPLICATION_TIMEOUT_MS;
         long term = context.getCurrentTerm();
@@ -82,6 +72,11 @@ public class LeaderState implements RaftState {
                 Optional<allyouneed.raft.log.LogEntry> entry = context.getLogStorage().get(entryIndex);
                 if (entry.isPresent() && entry.get().getTerm() == context.getCurrentTerm()) {
                     context.advanceCommitIndex(entryIndex);
+                    
+                    for (int i = 0; i < 3; i++) {
+                        notifyFollowersOfCommit();
+                        try { Thread.sleep(10); } catch (InterruptedException ignored) {}
+                    }
                 }
                 if (context.getCommitIndex() >= entryIndex) {
                     logger.info("Committed entry index=%d via quorum", entryIndex);
@@ -98,12 +93,13 @@ public class LeaderState implements RaftState {
         return false;
     }
 
-    /**
-     * Execute one replication round to all peers. Returns true if this node steps down.
-     */
     private boolean replicateRound(long term) {
         Map<allyouneed.common.NodeId, Long> nextSnapshot = context.getNextIndexSnapshot();
-        for (var peerEntry : nextSnapshot.entrySet()) {
+        AtomicBoolean steppedDown = new AtomicBoolean(false);
+
+        nextSnapshot.entrySet().parallelStream().forEach(peerEntry -> {
+            if (steppedDown.get()) return;
+
             var peer = peerEntry.getKey();
             long nextIndex = peerEntry.getValue();
             long prevIndex = Math.max(0, nextIndex - 1);
@@ -113,38 +109,64 @@ public class LeaderState implements RaftState {
                 prevTerm = prev.map(allyouneed.raft.log.LogEntry::getTerm).orElse(0L);
             }
             List<allyouneed.raft.log.LogEntry> entries = context.getLogStorage().sliceFrom(nextIndex);
+            
+            if (entries.size() > 100) {
+                entries = entries.subList(0, 100);
+            }
+
             AppendEntriesRequest req = new AppendEntriesRequest(term, context.getSelfId(), prevIndex, prevTerm, entries, context.getCommitIndex());
             AppendEntriesResponse resp;
             try {
                 resp = context.getTransport().sendAppendEntries(peer, req);
             } catch (Exception e) {
-                continue;
+                return;
             }
 
             if (resp.getTerm() > context.getCurrentTerm()) {
                 context.setCurrentTerm(resp.getTerm());
                 context.transitionTo(new FollowerState(context));
                 logger.warn("Stepping down due to higher term from %s", peer);
-                return true;
+                steppedDown.set(true);
+                return;
             }
 
             if (resp.isSuccess()) {
                 long matchIdx = prevIndex + entries.size();
                 context.updateMatchIndex(peer, matchIdx);
                 context.updateNextIndex(peer, matchIdx + 1);
-                logger.info("Replication to %s advanced to %d", peer, matchIdx);
             } else {
                 context.updateNextIndex(peer, Math.max(1, nextIndex - 1));
-                logger.warn("Replication to %s failed, decrementing nextIndex to %d", peer, Math.max(1, nextIndex - 1));
             }
+        });
+
+        if (steppedDown.get()) {
+            return true;
         }
+
         long candidateCommit = context.computeCommitIndex();
         if (candidateCommit > context.getCommitIndex()) {
             Optional<allyouneed.raft.log.LogEntry> entry = context.getLogStorage().get(candidateCommit);
             if (entry.isPresent() && entry.get().getTerm() == term) {
                 context.advanceCommitIndex(candidateCommit);
+                notifyFollowersOfCommit();
             }
         }
         return false;
+    }
+
+    private void notifyFollowersOfCommit() {
+        AppendEntriesRequest req = new AppendEntriesRequest(
+                context.getCurrentTerm(),
+                context.getSelfId(),
+                context.lastLogIndex(),
+                context.lastLogTerm(),
+                java.util.Collections.emptyList(),
+                context.getCommitIndex()
+        );
+        context.getPeers().parallelStream().forEach(peer -> {
+            try {
+                context.getTransport().sendAppendEntries(peer, req);
+            } catch (Exception ignored) {}
+        });
     }
 }
