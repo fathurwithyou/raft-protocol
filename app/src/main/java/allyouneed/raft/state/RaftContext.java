@@ -220,17 +220,34 @@ public class RaftContext {
         return count;
     }
 
-    public synchronized long computeCommitIndex() {
+    public synchronized long computeCommitIndex(long currentTerm) {
         List<Long> indices = new ArrayList<>(matchIndex.values());
         if (indices.isEmpty()) {
-            indices.add(commitIndex);
+            return commitIndex;
         }
         indices.sort(Long::compareTo);
         int pos = indices.size() - quorumSize();
         if (pos < 0) {
             pos = 0;
         }
-        return indices.get(pos);
+
+        // Additional safety check to prevent IndexOutOfBoundsException
+        if (pos >= indices.size()) {
+            return commitIndex;
+        }
+
+        long candidateIndex = indices.get(pos);
+
+        // Per Raft paper section 5.4.2: Only commit entries from current term by counting replicas
+        // Entries from previous terms are committed indirectly once an entry from current term is committed
+        if (candidateIndex > commitIndex) {
+            java.util.Optional<LogEntry> entry = logStorage.get(candidateIndex);
+            if (entry.isPresent() && entry.get().getTerm() == currentTerm) {
+                return candidateIndex;
+            }
+        }
+
+        return commitIndex;
     }
 
     public synchronized void advanceCommitIndex(long newCommitIndex) {

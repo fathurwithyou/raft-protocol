@@ -1,0 +1,125 @@
+version: '3.8'
+
+services:
+  node1:
+    build: .
+    container_name: raft-node1
+    hostname: node1
+    cap_add:
+      - NET_ADMIN  # Required for tc (traffic control) command
+    environment:
+      - RAFT_HOST=node1
+      - RAFT_PORT=8001
+      - RAFT_PEERS=node2:8002,node3:8003
+      - NETWORK_IMPAIRMENT=${NETWORK_IMPAIRMENT:-false}
+    ports:
+      - "8001:8001"
+    networks:
+      - raft-network
+    volumes:
+      - node1-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  node2:
+    build: .
+    container_name: raft-node2
+    hostname: node2
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - RAFT_HOST=node2
+      - RAFT_PORT=8002
+      - RAFT_PEERS=node1:8001,node3:8003
+      - NETWORK_IMPAIRMENT=${NETWORK_IMPAIRMENT:-false}
+    ports:
+      - "8002:8002"
+    networks:
+      - raft-network
+    volumes:
+      - node2-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  node3:
+    build: .
+    container_name: raft-node3
+    hostname: node3
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - RAFT_HOST=node3
+      - RAFT_PORT=8003
+      - RAFT_PEERS=node1:8001,node2:8002
+      - NETWORK_IMPAIRMENT=${NETWORK_IMPAIRMENT:-false}
+    ports:
+      - "8003:8003"
+    networks:
+      - raft-network
+    volumes:
+      - node3-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  node4:
+    build: .
+    container_name: raft-node4
+    hostname: node4
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - RAFT_HOST=node4
+      - RAFT_PORT=8004
+      - RAFT_PEERS=
+      - NETWORK_IMPAIRMENT=${NETWORK_IMPAIRMENT:-false}
+    ports:
+      - "8004:8004"
+    networks:
+      - raft-network
+    volumes:
+      - node4-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    profiles:
+      - add-node
+
+  # Optional: Client for testing
+  client:
+    build: .
+    container_name: raft-client
+    hostname: client
+    networks:
+      - raft-network
+    depends_on:
+      - node1
+      - node2
+      - node3
+    command: ["sleep", "infinity"]
+    profiles:
+      - testing
+
+networks:
+  raft-network:
+    driver: bridge
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:
+  node4-data:

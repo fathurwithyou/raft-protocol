@@ -131,9 +131,11 @@ public class LeaderState implements RaftState {
             }
 
             if (resp.isSuccess()) {
-                long matchIdx = prevIndex + entries.size();
-                context.updateMatchIndex(peer, matchIdx);
-                context.updateNextIndex(peer, matchIdx + 1);
+                // Per Raft paper: use the matchIndex reported by follower, not calculated by leader
+                // This ensures accuracy even in edge cases
+                long followerMatchIndex = resp.getMatchIndex();
+                context.updateMatchIndex(peer, followerMatchIndex);
+                context.updateNextIndex(peer, followerMatchIndex + 1);
             } else {
                 context.updateNextIndex(peer, Math.max(1, nextIndex - 1));
             }
@@ -143,13 +145,11 @@ public class LeaderState implements RaftState {
             return true;
         }
 
-        long candidateCommit = context.computeCommitIndex();
+        // Compute new commit index - only entries from current term can be committed by counting replicas
+        long candidateCommit = context.computeCommitIndex(term);
         if (candidateCommit > context.getCommitIndex()) {
-            Optional<allyouneed.raft.log.LogEntry> entry = context.getLogStorage().get(candidateCommit);
-            if (entry.isPresent() && entry.get().getTerm() == term) {
-                context.advanceCommitIndex(candidateCommit);
-                notifyFollowersOfCommit();
-            }
+            context.advanceCommitIndex(candidateCommit);
+            notifyFollowersOfCommit();
         }
         return false;
     }

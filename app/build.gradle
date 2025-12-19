@@ -25,6 +25,19 @@ application {
     mainClass = overrideMain.get()
 }
 
+jar {
+    manifest {
+        attributes(
+            'Main-Class': 'allyouneed.app.NodeApplication'
+        )
+    }
+    // Create fat jar with all dependencies
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 // Keep stdin attached so CLI apps stay interactive when run via Gradle.
 tasks.named('run') {
     standardInput = System.in

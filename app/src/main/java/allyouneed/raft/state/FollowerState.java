@@ -52,9 +52,8 @@ public class FollowerState implements RaftState {
 
         if (request.getPrevLogIndex() > 0) {
             Optional<allyouneed.raft.log.LogEntry> prevEntry = context.getLogStorage().get(request.getPrevLogIndex());
-            if (prevEntry.isPresent() && prevEntry.get().getTerm() != request.getPrevLogTerm()) {
-                context.getLogStorage().truncateFrom(request.getPrevLogIndex());
-                return new AppendEntriesResponse(context.getCurrentTerm(), false, context.getLogStorage().lastIndex());
+            if (prevEntry.isEmpty() || prevEntry.get().getTerm() != request.getPrevLogTerm()) {
+                return new AppendEntriesResponse(context.getCurrentTerm(), false, lastIndex);
             }
         }
 

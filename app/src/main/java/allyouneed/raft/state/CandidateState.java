@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class CandidateState implements RaftState {
     private final RaftContext context;
     private final AtomicInteger votes = new AtomicInteger(0);
+    private volatile boolean hasTransitioned = false;
     private final LoggerFactory.Logger logger = LoggerFactory.getLogger(CandidateState.class);
 
     public CandidateState(RaftContext context) {
@@ -85,11 +86,13 @@ public class CandidateState implements RaftState {
     }
 
     private synchronized void handleVoteResponse(RequestVoteResponse resp) {
-        if (!(context.getCurrentState() instanceof CandidateState)) {
+        // Prevent race condition: ensure we're still a candidate and haven't transitioned yet
+        if (!(context.getCurrentState() instanceof CandidateState) || hasTransitioned) {
             return;
         }
 
         if (resp.getTerm() > context.getCurrentTerm()) {
+            hasTransitioned = true;
             context.setCurrentTerm(resp.getTerm());
             context.transitionTo(new FollowerState(context));
             return;
@@ -102,8 +105,13 @@ public class CandidateState implements RaftState {
     }
 
     private boolean checkForVictory() {
+        if (hasTransitioned) {
+            return false;
+        }
+
         int count = votes.get();
         if (count >= context.quorumSize()) {
+            hasTransitioned = true;
             logger.info("Won election with %d votes", count);
             context.transitionTo(new LeaderState(context));
             return true;
