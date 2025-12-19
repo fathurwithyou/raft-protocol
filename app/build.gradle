@@ -7,6 +7,7 @@ repositories {
 }
 dependencies {
     implementation libs.guava
+    implementation 'com.google.code.gson:gson:2.10.1'
 
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.10.2'
     testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.10.2'
@@ -19,10 +20,36 @@ java {
 }
 
 application {
-    mainClass = 'allyouneed.app.NodeApplication'
+    // Allow overriding main class via -PtargetMainClass; default to NodeApplication
+    def overrideMain = providers.gradleProperty("targetMainClass").orElse('allyouneed.app.NodeApplication')
+    mainClass = overrideMain.get()
+}
+
+jar {
+    manifest {
+        attributes(
+            'Main-Class': 'allyouneed.app.NodeApplication'
+        )
+    }
+    // Create fat jar with all dependencies
+    from {
+        configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// Keep stdin attached so CLI apps stay interactive when run via Gradle.
+tasks.named('run') {
+    standardInput = System.in
 }
 
 test {
     useJUnitPlatform()
     failOnNoDiscoveredTests = false
+
+    testLogging {
+        events "passed", "skipped", "failed"
+        exceptionFormat "full"
+        showStandardStreams = true
+    }
 }

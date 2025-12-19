@@ -1,4 +1,114 @@
 package allyouneed.raft.state;
 
-public class FollowerState {
+import allyouneed.raft.rpc.AppendEntriesRequest;
+import allyouneed.raft.rpc.AppendEntriesResponse;
+import allyouneed.raft.rpc.RequestVoteRequest;
+import allyouneed.raft.rpc.RequestVoteResponse;
+import allyouneed.util.LoggerFactory;
+
+import java.util.Optional;
+
+/**
+ * Follower role behavior stub. Detailed Raft logic will be added incrementally.
+ */
+public class FollowerState implements RaftState {
+    private final RaftContext context;
+    private final LoggerFactory.Logger logger = LoggerFactory.getLogger(FollowerState.class);
+
+    public FollowerState(RaftContext context) {
+        this.context = context;
+    }
+
+    @Override
+    public void onEnter() {
+        context.getHeartbeatScheduler().stop();
+        context.getElectionTimer().reset();
+        logger.info("Entered Follower term=%d", context.getCurrentTerm());
+    }
+
+    @Override
+    public void onExit() {
+        // no-op for now
+    }
+
+    @Override
+    public AppendEntriesResponse handleAppendEntries(AppendEntriesRequest request) {
+        if (request.getTerm() < context.getCurrentTerm()) {
+            return new AppendEntriesResponse(context.getCurrentTerm(), false, context.getLogStorage().lastIndex());
+        }
+
+        if (request.getTerm() > context.getCurrentTerm()) {
+            context.setCurrentTerm(request.getTerm());
+        }
+
+        context.setLeaderId(request.getLeaderId());
+        logger.info("AppendEntries from leader %s term=%d prevIndex=%d entries=%d", request.getLeaderId(), request.getTerm(), request.getPrevLogIndex(), request.getEntries().size());
+        context.getElectionTimer().reset();
+
+        long lastIndex = context.getLogStorage().lastIndex();
+        if (request.getPrevLogIndex() > lastIndex) {
+            return new AppendEntriesResponse(context.getCurrentTerm(), false, lastIndex);
+        }
+
+        if (request.getPrevLogIndex() > 0) {
+            Optional<allyouneed.raft.log.LogEntry> prevEntry = context.getLogStorage().get(request.getPrevLogIndex());
+            if (prevEntry.isEmpty() || prevEntry.get().getTerm() != request.getPrevLogTerm()) {
+                return new AppendEntriesResponse(context.getCurrentTerm(), false, lastIndex);
+            }
+        }
+
+        long index = request.getPrevLogIndex();
+        for (allyouneed.raft.log.LogEntry entry : request.getEntries()) {
+            index += 1;
+            Optional<allyouneed.raft.log.LogEntry> existing = context.getLogStorage().get(index);
+            if (existing.isPresent() && existing.get().getTerm() != entry.getTerm()) {
+                context.getLogStorage().truncateFrom(index);
+            }
+            if (index > context.getLogStorage().lastIndex()) {
+                context.getLogStorage().append(entry);
+            }
+        }
+
+        long newLastIndex = context.getLogStorage().lastIndex();
+        long newCommit = Math.min(request.getLeaderCommit(), newLastIndex);
+        context.advanceCommitIndex(newCommit);
+
+        return new AppendEntriesResponse(context.getCurrentTerm(), true, newLastIndex);
+    }
+
+    @Override
+    public RequestVoteResponse handleRequestVote(RequestVoteRequest request) {
+        if (request.getTerm() < context.getCurrentTerm()) {
+            return new RequestVoteResponse(context.getCurrentTerm(), false, "stale term");
+        }
+
+        if (request.getTerm() > context.getCurrentTerm()) {
+            context.setCurrentTerm(request.getTerm());
+            context.setVotedFor(null);
+        }
+
+        boolean upToDate = isCandidateUpToDate(request.getLastLogTerm(), request.getLastLogIndex());
+        boolean canVote = context.getVotedFor() == null || context.getVotedFor().equals(request.getCandidateId());
+        if (canVote && upToDate) {
+            context.setVotedFor(request.getCandidateId());
+            context.getElectionTimer().reset();
+            logger.info("Voted for %s term=%d", request.getCandidateId(), request.getTerm());
+            return new RequestVoteResponse(context.getCurrentTerm(), true, "granted");
+        }
+        return new RequestVoteResponse(context.getCurrentTerm(), false, "already voted or log not up to date");
+    }
+
+    @Override
+    public void onElectionTimeout() {
+        context.transitionTo(new CandidateState(context));
+    }
+
+    private boolean isCandidateUpToDate(long candidateTerm, long candidateIndex) {
+        long lastTerm = context.lastLogTerm();
+        long lastIndex = context.lastLogIndex();
+        if (candidateTerm != lastTerm) {
+            return candidateTerm > lastTerm;
+        }
+        return candidateIndex >= lastIndex;
+    }
 }
