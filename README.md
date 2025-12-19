@@ -128,11 +128,23 @@ cd tugas-besar-if3130-sistem-paralel-dan-terdistribusi-parallelisallyouneed
 ./gradlew clean build
 ```
 
+#### 4. Catatan Platform
+
+> **Linux/macOS**: Program dapat langsung dijalankan tanpa build tambahan.
+
+> **Windows**: Untuk menjalankan di Windows, disarankan untuk:
+> 1. Build project terlebih dahulu di Linux/WSL menggunakan `./gradlew clean build`
+> 2. Atau gunakan Docker (recommended) yang sudah cross-platform compatible
+> 
+> Hal ini diperlukan karena Gradle wrapper (`gradlew`) yang di-generate di Linux memiliki format line ending (LF) yang berbeda dengan Windows (CRLF).
+
 ---
 
 ## Cara Menjalankan
 
 ### Menggunakan Docker (Recommended)
+
+> **Cross-platform**: Docker approach bekerja di Linux, macOS, dan Windows tanpa perlu build tambahan.
 
 #### 1. Build dan Start Cluster dengan Network Impairment
 
@@ -253,10 +265,34 @@ Terminal 3 - Node 3:
 ./gradlew :app:run --args="127.0.0.1 8003 127.0.0.1:8001,127.0.0.1:8002"
 ```
 
-#### Menjalankan Tests
+---
+
+## Menjalankan Unit Tests
+
+### Menggunakan Docker (Recommended)
 
 ```bash
+# Run all tests
+docker-compose --profile test run --rm test
+
+# Run specific test class
+docker-compose --profile test run --rm test ./gradlew test --tests "RaftElectionTest"
+```
+
+### Menggunakan Gradle (Manual)
+
+```bash
+# Run all tests
 ./gradlew test
+
+# Run specific test class
+./gradlew test --tests "RaftElectionTest"
+
+# Run with detailed output
+./gradlew test --info
+
+# Generate test report (tersimpan di app/build/reports/tests/test/index.html)
+./gradlew test --rerun-tasks
 ```
 
 ---
