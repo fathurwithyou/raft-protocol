@@ -9,6 +9,8 @@
 
 ![DEMO GIF](./doc/demo.gif)
 
+![TEST IMG](./doc/test.jpg)
+
 </div>
 
 ## Table of Contents
